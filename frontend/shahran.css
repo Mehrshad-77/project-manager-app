@@ -41,6 +41,6 @@ textarea:focus { outline: 3px solid var(--focus); outline-offset: 2px; border-co
 .chip button { background: transparent; color: var(--brand); border: 0; border-radius: 50%; padding: 0 .4rem; font-size: 1.1rem; line-height: 1.5; }
 .chip button:hover:not(:disabled) { background: var(--err-bg); color: var(--err); }
 .items [name=tahkim_count] { min-width: 3.5rem; }
-.items [name=tahkim_metrage], .items [name=tahkim_price], .items [name=tahkim_deduction] { min-width: 6rem; }
+.items [name=tahkim_metrage], .items [name=tahkim_price], .items [name=tahkim_personal_advance], .items [name=tahkim_room_advance] { min-width: 6rem; }
 .items td.num { min-width: 6rem; text-align: center; }
 .items [name=tahkim_operation] { min-width: 6.5rem; }

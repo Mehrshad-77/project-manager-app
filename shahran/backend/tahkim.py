@@ -24,9 +24,9 @@ OPERATIONS = {"mesh": "مش بندی", "shot": "شات"}
 TITLES = {"operations": "عملیات‌های انجام شده", "deposits": "واریزی شاتکریت"}
 HEADERS = {
     "operations": ["ردیف", "اسامی نفرات", "تعداد نفرات", "عملیات", "متراژ", "قیمت هر متر", "قیمت کل", "سهم هر نفر"],
-    "deposits": ["کارگر", "عملیات‌های انجام شده", "مبلغ کارکرد کل", "کسورات کل", "مبلغ قابل پرداخت"],
+    "deposits": ["کارگر", "عملیات‌های انجام شده", "مبلغ کارکرد کل", "مساعده شخصی", "مساعده اتاق", "کسورات کل", "مبلغ قابل پرداخت"],
 }
-WIDTHS = {"operations": [8, 36, 12, 14, 12, 18, 20, 20], "deposits": [24, 24, 22, 22, 22]}
+WIDTHS = {"operations": [8, 36, 12, 14, 12, 18, 20, 20], "deposits": [24, 24, 20, 20, 20, 20, 22]}
 AMOUNT = "#,##0"
 Name = Annotated[str, Field(min_length=1, max_length=100)]
 
@@ -63,7 +63,12 @@ class Row(BaseModel):
 class Person(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     name: Name
-    deduction: int = Field(0, strict=True, ge=0, le=MONEY_MAX)  # کسورات کل
+    personal_advance: int = Field(0, strict=True, ge=0, le=MONEY_MAX)  # مساعده شخصی
+    room_advance: int = Field(0, strict=True, ge=0, le=MONEY_MAX)  # مساعده اتاق
+
+    @property
+    def deduction(self) -> int:  # کسورات کل = مساعده شخصی + مساعده اتاق (never typed)
+        return self.personal_advance + self.room_advance
 
 
 class Tahkim(BaseModel):
@@ -163,8 +168,8 @@ def tahkim_xlsx(t: Tahkim) -> bytes:
                 for i, r in enumerate(t.rows, 1)]
     else:
         earned, numbers = t.earned, t.numbers
-        rows = [[p.name, "، ".join(map(str, numbers.get(p.name, []))) or None, earned.get(p.name, 0), p.deduction,
-                 earned.get(p.name, 0) - p.deduction] for p in t.workers]
+        rows = [[p.name, "، ".join(map(str, numbers.get(p.name, []))) or None, earned.get(p.name, 0), p.personal_advance,
+                 p.room_advance, p.deduction, earned.get(p.name, 0) - p.deduction] for p in t.workers]
     return _workbook(t.table, rows)
 
 

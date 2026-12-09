@@ -9,7 +9,7 @@
   var MAX_ROWS = 50;
   var OPERATIONS = [['mesh', 'مش بندی'], ['shot', 'شات']];
   var ROW_HEADS = ['ردیف', 'اسامی نفرات', 'تعداد نفرات', 'عملیات', 'متراژ', 'قیمت هر متر', 'قیمت کل', 'سهم هر نفر', ''];
-  var DEP_HEADS = ['کارگر', 'عملیات‌های انجام شده', 'مبلغ کارکرد کل', 'کسورات کل', 'مبلغ قابل پرداخت'];
+  var DEP_HEADS = ['کارگر', 'عملیات‌های انجام شده', 'مبلغ کارکرد کل', 'مساعده شخصی', 'مساعده اتاق', 'کسورات کل', 'مبلغ قابل پرداخت'];
   var created = 0;
 
   function el(tag, props) {
@@ -43,7 +43,7 @@
   function create() {
     var id = ++created, seq = 0;
     var workers = [], byId = {};     // from the server, in name order
-    var rows = [], depRows = [], dedInputs = {};   // dedInputs: worker id -> the کسورات box (kept while the list refreshes)
+    var rows = [], depRows = [], advInputs = {};   // advInputs: worker id -> {personal, room} boxes (kept while the list refreshes)
     var msgRows = el('p', { class: 'msg', role: 'alert' });
     var msgDep = el('p', { class: 'msg', role: 'alert' });
     var frame = el('iframe', { name: 'tahkim_download_' + id, title: 'دانلود', hidden: '' });   // the download lands here, so the page stays
@@ -99,18 +99,20 @@
     function renderDeposits() {
       depBody.replaceChildren();
       depRows = workers.map(function (w) {
-        var ded = dedInputs[w.worker_id] || (dedInputs[w.worker_id] = input('tahkim_deduction', 'numeric', ''));
-        var d = { w: w, ops: el('td', { class: 'num' }), earned: el('td', { class: 'num' }), ded: ded, payable: el('td', { class: 'num' }) };
-        ded.setAttribute('aria-label', 'کسورات ' + w.full_name);
-        depBody.append(el('tr', {}, el('td', { text: w.full_name }), d.ops, d.earned, el('td', {}, ded), d.payable));
+        var adv = advInputs[w.worker_id] || (advInputs[w.worker_id] = { personal: input('tahkim_personal_advance', 'numeric', ''), room: input('tahkim_room_advance', 'numeric', '') });
+        var d = { w: w, ops: el('td', { class: 'num' }), earned: el('td', { class: 'num' }), personal: adv.personal, room: adv.room,
+          ded: el('td', { class: 'num' }), payable: el('td', { class: 'num' }) };
+        adv.personal.setAttribute('aria-label', 'مساعده شخصی ' + w.full_name);
+        adv.room.setAttribute('aria-label', 'مساعده اتاق ' + w.full_name);
+        depBody.append(el('tr', {}, el('td', { text: w.full_name }), d.ops, d.earned, el('td', {}, adv.personal), el('td', {}, adv.room), d.ded, d.payable));
         return d;
       });
-      if (!workers.length) depBody.append(el('tr', {}, el('td', { class: 'empty', colspan: '5', text: 'ابتدا از تب «کارگران» کارگر اضافه کنید.' })));
+      if (!workers.length) depBody.append(el('tr', {}, el('td', { class: 'empty', colspan: '7', text: 'ابتدا از تب «کارگران» کارگر اضافه کنید.' })));
     }
 
     /* Fills every computed cell. Returns what the downloads need:
        rows (to send), first (the first problem in the rows, in Farsi), live (a count that does not match the names),
-       people (every worker with the deduction, to send) and depError (the first problem in the deductions). */
+       people (every worker with the two advances, to send) and depError (the first problem in the advances). */
     function analyse() {
       var sendRows = [], problems = [], earned = {}, ops = {}, depError = '', people = [];
       rows.forEach(function (r, i) {
@@ -144,15 +146,20 @@
       });
 
       depRows.forEach(function (d) {
-        var e = earned[d.w.worker_id] || 0n, ded = amount(d.ded.value, false), name = '«' + d.w.full_name + '»';
+        var e = earned[d.w.worker_id] || 0n, pe = amount(d.personal.value, false), ro = amount(d.room.value, false), ded, name = '«' + d.w.full_name + '»';
         d.ops.textContent = ops[d.w.worker_id] ? ops[d.w.worker_id].map(function (x) { return J.fa(x); }).join('، ') : '—';
         d.earned.textContent = money(e);
-        d.payable.textContent = '—';
-        if (ded === null || ded > MONEY_MAX) depError = depError || 'کسورات ' + name + ' باید یک عدد صحیح صفر یا بیشتر باشد.';
-        else if (ded > e) depError = depError || 'کسورات ' + name + ' از مبلغ کارکرد کل بیشتر است.';
+        d.ded.textContent = d.payable.textContent = '—';
+        if (pe === null || pe > MONEY_MAX) depError = depError || 'مساعده شخصی ' + name + ' باید یک عدد صحیح صفر یا بیشتر باشد.';
+        else if (ro === null || ro > MONEY_MAX) depError = depError || 'مساعده اتاق ' + name + ' باید یک عدد صحیح صفر یا بیشتر باشد.';
         else {
-          d.payable.textContent = money(e - ded);
-          people.push({ name: d.w.full_name, deduction: Number(ded) });
+          ded = pe + ro;                                  // کسورات کل = مساعده شخصی + مساعده اتاق (never typed)
+          d.ded.textContent = money(ded);
+          if (ded > e) depError = depError || 'کسورات ' + name + ' (مجموع مساعده شخصی و مساعده اتاق) از مبلغ کارکرد کل بیشتر است.';
+          else {
+            d.payable.textContent = money(e - ded);
+            people.push({ name: d.w.full_name, personal_advance: Number(pe), room_advance: Number(ro) });
+          }
         }
       });
       return { rows: sendRows, first: problems.length ? problems[0].text : '',

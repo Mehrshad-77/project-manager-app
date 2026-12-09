@@ -8,7 +8,7 @@ from openpyxl import load_workbook
 URL = "/api/shahran/export/tahkim"
 OPS_TITLE, DEP_TITLE = "عملیات‌های انجام شده", "واریزی شاتکریت"
 OPS_HEAD = ["ردیف", "اسامی نفرات", "تعداد نفرات", "عملیات", "متراژ", "قیمت هر متر", "قیمت کل", "سهم هر نفر"]
-DEP_HEAD = ["کارگر", "عملیات‌های انجام شده", "مبلغ کارکرد کل", "کسورات کل", "مبلغ قابل پرداخت"]
+DEP_HEAD = ["کارگر", "عملیات‌های انجام شده", "مبلغ کارکرد کل", "مساعده شخصی", "مساعده اتاق", "کسورات کل", "مبلغ قابل پرداخت"]
 
 # Hand-calculated scenario:
 #   row 1: 62 m x 300,000          = 18,600,000   / 4 people = 4,650,000 each
@@ -19,9 +19,12 @@ ROWS = [
     {"workers": ["Ali", "Reza"], "count": 2, "operation": "shot", "metrage": "10.5", "unit_price": 1_000_001},
     {"workers": ["Ali"], "count": 1, "operation": "mesh", "metrage": "0.001", "unit_price": 500},
 ]
-# every worker in order (Mina took part in nothing); deductions typed by the user
-PEOPLE = [{"name": "Ali", "deduction": 900_007}, {"name": "Hasan", "deduction": 0}, {"name": "Mina", "deduction": 0},
-          {"name": "Reza", "deduction": 6}, {"name": "Zed", "deduction": 4_650_000}]
+# every worker in order (Mina took part in nothing); the two advances are typed by the user, کسورات کل is their sum
+def person(name, personal=0, room=0):
+    return {"name": name, "personal_advance": personal, "room_advance": room}
+
+
+PEOPLE = [person("Ali", 400_007, 500_000), person("Hasan"), person("Mina"), person("Reza", 2, 4), person("Zed", 4_000_000, 650_000)]
 
 
 def payload(table="operations", rows=ROWS, workers=None):
@@ -64,21 +67,21 @@ def test_deposits_table(client):
     ws = load_workbook(io.BytesIO(r.content)).active
     assert ws.title == DEP_TITLE
     assert rows_of(ws) == [
-        [DEP_TITLE] + [None] * 4,
+        [DEP_TITLE] + [None] * 6,
         DEP_HEAD,
-        ["Ali", "1، 2، 3", 9_900_007, 900_007, 9_000_000],       # 4,650,000 + 5,250,006 + 1
-        ["Hasan", "1", 4_650_000, 0, 4_650_000],
-        ["Mina", None, 0, 0, 0],                                 # in no row: still listed
-        ["Reza", "1، 2", 9_900_006, 6, 9_900_000],
-        ["Zed", "1", 4_650_000, 4_650_000, 0],                   # deduction equal to the amount earned is allowed
+        ["Ali", "1، 2، 3", 9_900_007, 400_007, 500_000, 900_007, 9_000_000],   # 4,650,000 + 5,250,006 + 1; 400,007 + 500,000
+        ["Hasan", "1", 4_650_000, 0, 0, 0, 4_650_000],
+        ["Mina", None, 0, 0, 0, 0, 0],                                         # in no row: still listed
+        ["Reza", "1، 2", 9_900_006, 2, 4, 6, 9_900_000],
+        ["Zed", "1", 4_650_000, 4_000_000, 650_000, 4_650_000, 0],             # deductions equal to the amount earned are allowed
     ]
 
 
 def test_deposits_follow_the_workers_order_and_the_rows(client):
     rows = [{"workers": ["B"], "count": 1, "operation": "shot", "metrage": "1", "unit_price": 10},
             {"workers": ["A", "B"], "count": 2, "operation": "shot", "metrage": "1", "unit_price": 10}]
-    ws = sheet(client, payload("deposits", rows, [{"name": "B"}, {"name": "A"}]))   # deduction defaults to 0
-    assert rows_of(ws)[2:] == [["B", "1، 2", 15, 0, 15], ["A", "2", 5, 0, 5]]
+    ws = sheet(client, payload("deposits", rows, [{"name": "B"}, {"name": "A"}]))   # advances default to 0
+    assert rows_of(ws)[2:] == [["B", "1، 2", 15, 0, 0, 0, 15], ["A", "2", 5, 0, 0, 0, 5]]
 
 
 def test_division_and_multiplication_round_half_up(client):
@@ -94,7 +97,7 @@ def test_division_and_multiplication_round_half_up(client):
 def test_layout_and_print_setup(client):
     ops = sheet(client, payload())
     dep = sheet(client, payload("deposits"))
-    for ws, cols, orientation in ((ops, 8, "landscape"), (dep, 5, "portrait")):
+    for ws, cols, orientation in ((ops, 8, "landscape"), (dep, 7, "landscape")):
         last = ws.max_row
         assert [str(m) for m in ws.merged_cells.ranges] == [f"A1:{'ABCDEFGH'[cols - 1]}1"]       # the title spans the table
         assert ws["A1"].font.b and ws["A2"].font.b and ws["A2"].fill.fgColor.rgb.endswith("F4EBE8")
@@ -109,7 +112,7 @@ def test_layout_and_print_setup(client):
         assert ws.print_title_rows == "$1:$2" and ws.print_options.horizontalCentered
         assert all(ws.row_dimensions[i].height >= 22 for i in range(1, last + 1))
     assert [ops.cell(3, k).number_format for k in range(1, 9)] == ["General"] * 5 + ["#,##0"] * 3   # metrage is not money
-    assert [dep.cell(3, k).number_format for k in range(1, 6)] == ["General", "General"] + ["#,##0"] * 3
+    assert [dep.cell(3, k).number_format for k in range(1, 8)] == ["General", "General"] + ["#,##0"] * 5
     assert ops["B3"].data_type == "s" and ops["C3"].data_type == "n" and ops["H3"].data_type == "n" and dep["C3"].data_type == "n"
 
 
@@ -122,14 +125,14 @@ def test_long_names_get_taller_rows(client):
 
 def test_operations_ignores_the_workers_list_and_needs_none(client):
     assert rows_of(sheet(client, payload("operations")))[2][0] == 1
-    bad_deduction = [{"name": "Nobody", "deduction": 10**13}]          # only matters for the deposit table
+    bad_deduction = [person("Nobody", 10**13, 10**13)]          # only matters for the deposit table
     assert rows_of(sheet(client, payload("operations", ROWS, bad_deduction)))[2][0] == 1
 
 
 def test_biggest_allowed_amounts(client):
     rows = [{"workers": ["A"], "count": 1, "operation": "mesh", "metrage": "1", "unit_price": 10**13} for _ in range(50)]
-    ws = sheet(client, payload("deposits", rows, [{"name": "A", "deduction": 10**13}]))
-    assert rows_of(ws)[2] == ["A", "، ".join(map(str, range(1, 51))), 50 * 10**13, 10**13, 49 * 10**13]
+    ws = sheet(client, payload("deposits", rows, [person("A", 10**13, 10**13)]))
+    assert rows_of(ws)[2] == ["A", "، ".join(map(str, range(1, 51))), 50 * 10**13, 10**13, 10**13, 2 * 10**13, 48 * 10**13]
 
 
 def test_typed_text_never_runs_as_a_formula(client):
@@ -179,12 +182,17 @@ BAD = [
     json.dumps(payload("operations", [row(unit_price=1.5)])), json.dumps(payload("operations", [row(unit_price=10**13 + 1)])),
     json.dumps(payload("operations", [row(metrage="1000000", unit_price=10**13)])),              # row total above the limit
     json.dumps(dep(workers=[p for p in PEOPLE if p["name"] != "Reza"])),                         # a name missing from the list
-    json.dumps(dep(workers=PEOPLE + [{"name": "Ali", "deduction": 0}])),                         # a worker listed twice
-    json.dumps(dep(workers=[{**p, "deduction": 4_650_001} if p["name"] == "Zed" else p for p in PEOPLE])),   # deduction > earned
-    json.dumps(dep(workers=[{**p, "deduction": -1} if p["name"] == "Ali" else p for p in PEOPLE])),
-    json.dumps(dep(workers=[{**p, "deduction": "5"} if p["name"] == "Ali" else p for p in PEOPLE])),
-    json.dumps(dep(workers=[{**p, "deduction": 10**13 + 1} if p["name"] == "Ali" else p for p in PEOPLE])),
-    json.dumps(dep(workers=[{"name": ""}] + PEOPLE)),
+    json.dumps(dep(workers=PEOPLE + [person("Ali")])),                                           # a worker listed twice
+    json.dumps(dep(workers=[person("Zed", 4_650_001, 0) if p["name"] == "Zed" else p for p in PEOPLE])),   # personal advance > earned
+    json.dumps(dep(workers=[person("Zed", 0, 4_650_001) if p["name"] == "Zed" else p for p in PEOPLE])),   # room advance > earned
+    json.dumps(dep(workers=[person("Zed", 4_000_000, 650_001) if p["name"] == "Zed" else p for p in PEOPLE])),   # each fine, the sum is not
+    json.dumps(dep(workers=[person("Ali", -1, 0) if p["name"] == "Ali" else p for p in PEOPLE])),
+    json.dumps(dep(workers=[person("Ali", 0, -1) if p["name"] == "Ali" else p for p in PEOPLE])),
+    json.dumps(dep(workers=[{**p, "personal_advance": "5"} if p["name"] == "Ali" else p for p in PEOPLE])),
+    json.dumps(dep(workers=[{**p, "room_advance": 1.5} if p["name"] == "Ali" else p for p in PEOPLE])),
+    json.dumps(dep(workers=[person("Ali", 10**13 + 1, 0) if p["name"] == "Ali" else p for p in PEOPLE])),
+    json.dumps(dep(workers=[person("Ali", 0, 10**13 + 1) if p["name"] == "Ali" else p for p in PEOPLE])),
+    json.dumps(dep(workers=[person("")] + PEOPLE)),
 ]
 
 

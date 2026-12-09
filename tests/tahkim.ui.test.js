@@ -40,7 +40,7 @@ const fire = (e, type) => e.dispatchEvent(new w.Event(type, { bubbles: true, can
   const fill = (tr, names, count, operation, metrage, price) => {
     names.forEach((n) => pick(tr, n)); set(tr, 'tahkim_count', count); op(tr, operation); set(tr, 'tahkim_metrage', metrage); set(tr, 'tahkim_price', price);
   };
-  const dep = () => depEls().map((tr) => [...tr.children].map((c, i) => (i === 3 ? $('input', c).value : text(c))));
+  const dep = () => depEls().map((tr) => [...tr.children].map((c, i) => (i === 3 || i === 4 ? $('input', c).value : text(c))));
 
   // ---------- before the workers arrive, then the first load ----------
   check('two cards with the headings the person asked for', $$('section > h2', root).map(text).join('|') === 'عملیات‌های انجام شده|واریزی شاتکریت', $$('h2', root).map(text));
@@ -48,12 +48,13 @@ const fire = (e, type) => e.dispatchEvent(new w.Event(type, { bubbles: true, can
   await card.load();
   check('load() asks the server for the workers', fetched.length === 1 && fetched[0] === '/api/shahran/workers', fetched);
   check('first table: the 8 columns in the asked order (+ a delete column)', $$('thead th', tables[0]).map(text).join('|') === 'ردیف|اسامی نفرات|تعداد نفرات|عملیات|متراژ|قیمت هر متر|قیمت کل|سهم هر نفر|', $$('thead th', tables[0]).map(text));
-  check('second table: the 5 columns in the asked order', $$('thead th', tables[1]).map(text).join('|') === 'کارگر|عملیات‌های انجام شده|مبلغ کارکرد کل|کسورات کل|مبلغ قابل پرداخت');
+  check('second table: the 7 columns in the asked order (the two advances sit before کسورات کل)', $$('thead th', tables[1]).map(text).join('|') === 'کارگر|عملیات‌های انجام شده|مبلغ کارکرد کل|مساعده شخصی|مساعده اتاق|کسورات کل|مبلغ قابل پرداخت');
   check('starts with one empty row, numbered ۱, and no error shown', rowEls().length === 1 && cell(rowEls()[0], 0) === '۱' && rowMsg() === '' && rowEls()[0].children.length === 9);
   check('operation choice: مش بندی or شات (and nothing chosen yet)', options($('[name=tahkim_operation]', rowEls()[0])) === '—|مش بندی|شات' && $('[name=tahkim_operation]', rowEls()[0]).value === '');
   check('names list offers every worker', options($('[name=tahkim_worker]', rowEls()[0])) === 'افزودن کارگر…|Ali|Hasan|Mina|Reza|Zed');
-  check('second table lists ALL workers in order, with nothing earned yet', dep().map((r) => r[0]).join('|') === 'Ali|Hasan|Mina|Reza|Zed' && dep().every((r) => r[1] === '—' && r[2] === '۰' && r[4] === '۰'), dep());
-  check('the two computed boxes of a row are not editable (no inputs)', $$('input', rowEls()[0].children[6]).length === 0 && $$('input', rowEls()[0].children[7]).length === 0 && $$('input', depEls()[0].children[4]).length === 0);
+  check('second table lists ALL workers in order, with nothing earned yet', dep().map((r) => r[0]).join('|') === 'Ali|Hasan|Mina|Reza|Zed' && dep().every((r) => r[1] === '—' && r[2] === '۰' && r[5] === '۰' && r[6] === '۰'), dep());
+  check('the two computed boxes of a row are not editable (no inputs)', $$('input', rowEls()[0].children[6]).length === 0 && $$('input', rowEls()[0].children[7]).length === 0 && $$('input', depEls()[0].children[6]).length === 0);
+  check('مساعده شخصی and مساعده اتاق are fillable boxes, but کسورات کل is not', depEls().every((tr) => $$('input', tr.children[3]).length === 1 && $$('input', tr.children[4]).length === 1 && $$('input', tr.children[5]).length === 0));
 
   // ---------- row 1: 4 names, 62 m x 300,000 = 18,600,000, 4,650,000 each ----------
   const r1 = rowEls()[0];
@@ -85,17 +86,25 @@ const fire = (e, type) => e.dispatchEvent(new w.Event(type, { bubbles: true, can
   check('0.001 x 500 = 0.5 rounds up to 1', cell(r3, 6) === '۱' && cell(r3, 7) === '۱', [cell(r3, 6), cell(r3, 7)]);
   check('second table: row numbers and sums per worker', JSON.stringify(dep().map((r) => [r[1], r[2]])) ===
     JSON.stringify([['۱، ۲، ۳', '۹٬۹۰۰٬۰۰۷'], ['۱', '۴٬۶۵۰٬۰۰۰'], ['—', '۰'], ['۱، ۲', '۹٬۹۰۰٬۰۰۶'], ['۱', '۴٬۶۵۰٬۰۰۰']]), dep());
-  check('without deductions the payable amount equals the amount earned', dep().every((r) => r[4] === r[2]), dep());
+  check('without deductions the payable amount equals the amount earned', dep().every((r) => r[6] === r[2] && r[5] === '۰'), dep());
 
-  // ---------- deductions ----------
-  const ded = (name, v) => { const tr = depEls().find((t) => cell(t, 0) === name), e = $('input', tr.children[3]); e.value = v; fire(e, 'input'); return tr; };
-  let tr = ded('Ali', '۹۰۰٬۰۰۷');
-  check('مبلغ قابل پرداخت = کارکرد کل − کسورات (9,900,007 − 900,007)', cell(tr, 4) === '۹٬۰۰۰٬۰۰۰', cell(tr, 4));
-  ded('Reza', '6'); ded('Zed', '4650000');
-  check('Reza 9,900,006 − 6 and Zed 4,650,000 − 4,650,000 (all of it is allowed)', cell(depEls()[3], 4) === '۹٬۹۰۰٬۰۰۰' && cell(depEls()[4], 4) === '۰', dep());
-  ded('Mina', '1');
-  check('a deduction larger than the amount earned shows a dash (nothing is invented)', cell(depEls()[2], 4) === '—');
-  ded('Mina', '');
+  // ---------- the two advances: کسورات کل is their sum ----------
+  const adv = (name, personal, room) => {
+    const tr = depEls().find((t) => cell(t, 0) === name);
+    [[3, personal], [4, room]].forEach(([i, v]) => { if (v === undefined) return; const e = $('input', tr.children[i]); e.value = v; fire(e, 'input'); });
+    return tr;
+  };
+  let tr = adv('Ali', '۴۰۰٬۰۰۷', '500000');
+  check('کسورات کل = مساعده شخصی + مساعده اتاق (400,007 + 500,000)', cell(tr, 5) === '۹۰۰٬۰۰۷', cell(tr, 5));
+  check('مبلغ قابل پرداخت = کارکرد کل − کسورات کل (9,900,007 − 900,007)', cell(tr, 6) === '۹٬۰۰۰٬۰۰۰', cell(tr, 6));
+  adv('Ali', undefined, '');
+  check('an empty advance counts as 0', cell(tr, 5) === '۴۰۰٬۰۰۷' && cell(tr, 6) === '۹٬۵۰۰٬۰۰۰', [cell(tr, 5), cell(tr, 6)]);
+  adv('Ali', undefined, '500000');
+  adv('Reza', '2', '4'); adv('Zed', '4000000', '650000');
+  check('Reza 9,900,006 − (2+4) and Zed 4,650,000 − (4,000,000+650,000) (all of it is allowed)', cell(depEls()[3], 5) === '۶' && cell(depEls()[3], 6) === '۹٬۹۰۰٬۰۰۰' && cell(depEls()[4], 5) === '۴٬۶۵۰٬۰۰۰' && cell(depEls()[4], 6) === '۰', dep());
+  adv('Mina', '1');
+  check('deductions above the amount earned: the sum shows, the payable amount is a dash (nothing invented)', cell(depEls()[2], 5) === '۱' && cell(depEls()[2], 6) === '—');
+  adv('Mina', '');
 
   // ---------- downloads: the first table ----------
   buttons()[0].click();
@@ -109,25 +118,36 @@ const fire = (e, type) => e.dispatchEvent(new w.Event(type, { bubbles: true, can
     { workers: ['Ali'], count: 1, operation: 'mesh', metrage: '0.001', unit_price: 500 }], workers: [] }), body);
   buttons()[1].click();
   body = JSON.parse(sent[1].data);
-  check('deposits payload: the same rows plus every worker in order with the typed deduction', body.table === 'deposits' && body.rows.length === 3 &&
-    JSON.stringify(body.workers) === JSON.stringify([{ name: 'Ali', deduction: 900007 }, { name: 'Hasan', deduction: 0 }, { name: 'Mina', deduction: 0 }, { name: 'Reza', deduction: 6 }, { name: 'Zed', deduction: 4650000 }]), body.workers);
+  check('deposits payload: the same rows plus every worker in order with the two typed advances', body.table === 'deposits' && body.rows.length === 3 &&
+    JSON.stringify(body.workers) === JSON.stringify([{ name: 'Ali', personal_advance: 400007, room_advance: 500000 }, { name: 'Hasan', personal_advance: 0, room_advance: 0 }, { name: 'Mina', personal_advance: 0, room_advance: 0 }, { name: 'Reza', personal_advance: 2, room_advance: 4 }, { name: 'Zed', personal_advance: 4000000, room_advance: 650000 }]), body.workers);
 
   // ---------- mistakes: Farsi message next to the button, nothing sent ----------
   const n0 = sent.length;
-  ded('Hasan', '4650001');
+  const SUM = 'کسورات «Hasan» (مجموع مساعده شخصی و مساعده اتاق) از مبلغ کارکرد کل بیشتر است.';
+  adv('Hasan', '4650001', '');
   buttons()[1].click();
-  check('deposits: deduction above the amount earned is refused', sent.length === n0 && depMsg() === 'کسورات «Hasan» از مبلغ کارکرد کل بیشتر است.', depMsg());
+  check('deposits: one advance above the amount earned is refused', sent.length === n0 && depMsg() === SUM, depMsg());
   buttons()[0].click();
   check('...but it does not block the other table', sent.length === n0 + 1 && rowMsg() === '' && depMsg() !== '');
-  ded('Hasan', 'abc'); buttons()[1].click();
-  check('deposits: a deduction that is not a number is refused', sent.length === n0 + 1 && depMsg() === 'کسورات «Hasan» باید یک عدد صحیح صفر یا بیشتر باشد.', depMsg());
-  ded('Hasan', '-5'); buttons()[1].click();
-  check('negative deduction refused', sent.length === n0 + 1 && depMsg().startsWith('کسورات «Hasan» باید'), depMsg());
-  ded('Hasan', '1.5'); buttons()[1].click();
-  check('fractional deduction refused', sent.length === n0 + 1 && depMsg().startsWith('کسورات «Hasan» باید'), depMsg());
-  ded('Hasan', '');
+  adv('Hasan', '3000000', '1650001'); buttons()[1].click();
+  check('each advance below the amount earned but their SUM above it is refused', sent.length === n0 + 1 && depMsg() === SUM, depMsg());
+  adv('Hasan', '3000000', '1650000'); buttons()[1].click();
+  check('a sum exactly equal to the amount earned is allowed', sent.length === n0 + 2 && depMsg() === '' && cell(depEls()[1], 6) === '۰', [sent.length, depMsg()]);
+  check('...and the payload carries both advances, not the sum', JSON.parse(sent[n0 + 1].data).workers[1].personal_advance === 3000000 && JSON.parse(sent[n0 + 1].data).workers[1].room_advance === 1650000 && !('deduction' in JSON.parse(sent[n0 + 1].data).workers[1]));
+  const n2 = sent.length;
+  adv('Hasan', 'abc', ''); buttons()[1].click();
+  check('مساعده شخصی that is not a number is refused', sent.length === n2 && depMsg() === 'مساعده شخصی «Hasan» باید یک عدد صحیح صفر یا بیشتر باشد.' && cell(depEls()[1], 5) === '—', depMsg());
+  adv('Hasan', '', 'abc'); buttons()[1].click();
+  check('مساعده اتاق that is not a number is refused', sent.length === n2 && depMsg() === 'مساعده اتاق «Hasan» باید یک عدد صحیح صفر یا بیشتر باشد.', depMsg());
+  adv('Hasan', '-5', ''); buttons()[1].click();
+  check('negative personal advance refused', sent.length === n2 && depMsg().startsWith('مساعده شخصی «Hasan» باید'), depMsg());
+  adv('Hasan', '', '1.5'); buttons()[1].click();
+  check('fractional room advance refused', sent.length === n2 && depMsg().startsWith('مساعده اتاق «Hasan» باید'), depMsg());
+  adv('Hasan', '10000000000001', ''); buttons()[1].click();
+  check('an advance above 10^13 refused', sent.length === n2 && depMsg().startsWith('مساعده شخصی «Hasan» باید'), depMsg());
+  adv('Hasan', '', '');
   buttons()[1].click();
-  check('fixed: the error is gone and it downloads', sent.length === n0 + 2 && depMsg() === '', [sent.length, depMsg()]);
+  check('fixed: the error is gone and it downloads', sent.length === n2 + 1 && depMsg() === '', [sent.length, depMsg()]);
 
   $$('button', root).find((b) => text(b) === 'افزودن ردیف').click();
   const r4 = rowEls()[3];
@@ -176,15 +196,15 @@ const fire = (e, type) => e.dispatchEvent(new w.Event(type, { bubbles: true, can
   // ---------- the worker list changes in the «کارگران» tab: reload keeps what was typed ----------
   const q1 = rowEls()[0];
   fill(q1, ['Ali', 'Reza', 'Hasan', 'Zed'], '4', 'mesh', '62', '300000');
-  ded('Ali', '۹۰۰');
+  adv('Ali', '۹۰۰');
   list = [WORKERS[0], WORKERS[1], { worker_id: 6, full_name: 'Zara' }, WORKERS[4]];   // Mina and Reza deleted, Zara added
   await card.load();
   check('reload: a deleted worker leaves the row (and the count mismatch is reported)', chips(q1).join() === 'Ali,Hasan,Zed' && rowMsg().includes('(۴)') && rowMsg().includes('(۳)'), [chips(q1), rowMsg()]);
-  check('reload: second table shows the new worker list in order, typed deduction kept', dep().map((r) => r[0]).join('|') === 'Ali|Hasan|Zara|Zed' && dep()[0][3] === '۹۰۰' && dep()[3][3] === '4650000', dep());
+  check('reload: second table shows the new worker list in order, typed advances kept', dep().map((r) => r[0]).join('|') === 'Ali|Hasan|Zara|Zed' && dep()[0][3] === '۹۰۰' && dep()[3][3] === '4000000' && dep()[3][4] === '650000', dep());
   check('reload: new worker can be picked', options($('[name=tahkim_worker]', q1)) === 'افزودن کارگر…|Zara');
   set(q1, 'tahkim_count', '3');
   check('count corrected: row valid again (62 x 300,000 / 3 = 6,200,000)', rowMsg() === '' && cell(q1, 7) === '۶٬۲۰۰٬۰۰۰');
-  check('...and Zara earned nothing, Ali earned it, minus the kept deduction', dep()[2][2] === '۰' && dep()[0][2] === '۶٬۲۰۰٬۰۰۰' && dep()[0][4] === '۶٬۱۹۹٬۱۰۰', dep());
+  check('...and Zara earned nothing, Ali earned it, minus the kept advances', dep()[2][2] === '۰' && dep()[0][2] === '۶٬۲۰۰٬۰۰۰' && dep()[0][5] === '۵۰۰٬۹۰۰' && dep()[0][6] === '۵٬۶۹۹٬۱۰۰', dep());   // 900 typed now + 500,000 kept from before
 
   // ---------- no workers at all, server down ----------
   list = []; await card.load();
