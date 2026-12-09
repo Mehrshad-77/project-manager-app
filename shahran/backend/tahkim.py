@@ -20,7 +20,7 @@ router = APIRouter()  # included by shahran/backend/routes.py
 MONEY_MAX = 10**13  # every amount and every row total (the same limit as the invoice)
 MAX_ROWS = 50
 MAX_PEOPLE = 1000
-OPERATIONS = {"mesh": "مش بندی", "shot": "شات"}
+OPERATIONS = {"mesh": "مش بندی", "shot": "شات", "mesh-shot": "مش و شات"}  # the operation names in the operations table
 TITLES = {"operations": "عملیات‌های انجام شده", "deposits": "واریزی شاتکریت"}
 HEADERS = {
     "operations": ["ردیف", "اسامی نفرات", "تعداد نفرات", "عملیات", "متراژ", "قیمت هر متر", "قیمت کل", "سهم هر نفر"],
@@ -37,7 +37,7 @@ class Row(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     workers: list[Name] = Field(min_length=1, max_length=MAX_PEOPLE)  # اسامی نفرات
     count: int = Field(strict=True, ge=1, le=MAX_PEOPLE)  # تعداد نفرات: must equal the number of names
-    operation: Literal["mesh", "shot"]
+    operation: Literal["mesh", "shot", "mesh-shot"]
     metrage: Decimal = Field(ge=0, le=10**6, decimal_places=3)
     unit_price: int = Field(strict=True, ge=0, le=MONEY_MAX)  # قیمت هر متر, rials
 

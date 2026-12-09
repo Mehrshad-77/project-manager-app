@@ -7,7 +7,7 @@
   var MONEY_MAX = 10000000000000n;   // every amount and every row total
   var QTY_MAX = 1000000n;            // metrage
   var MAX_ROWS = 50;
-  var OPERATIONS = [['mesh', 'مش بندی'], ['shot', 'شات']];
+  var OPERATIONS = [['mesh', 'مش بندی'], ['shot', 'شات'], ['mesh-shot', 'مش و شات']];  // the operation names in the operations table
   var ROW_HEADS = ['ردیف', 'اسامی نفرات', 'تعداد نفرات', 'عملیات', 'متراژ', 'قیمت هر متر', 'قیمت کل', 'سهم هر نفر', ''];
   var DEP_HEADS = ['کارگر', 'عملیات‌های انجام شده', 'مبلغ کارکرد کل', 'مساعده شخصی', 'مساعده اتاق', 'کسورات کل', 'مبلغ قابل پرداخت'];
   var created = 0;
