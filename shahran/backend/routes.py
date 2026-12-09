@@ -14,8 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.db import db
 from app.export import XLSX_TYPE, export_file
 from shahran.backend.invoice import Invoice, invoice_xlsx
+from shahran.backend.tahkim import router as tahkim_router
 
 router = APIRouter(prefix="/api/shahran", tags=["shahran"])
+router.include_router(tahkim_router)
 
 INT_MAX = 2_147_483_647  # PostgreSQL INTEGER limit
 SALARY_MAX = 10**12

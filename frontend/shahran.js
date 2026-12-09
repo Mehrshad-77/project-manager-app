@@ -11,7 +11,7 @@
   /* Starting text of the letter on top of the aggregated Excel file; the person edits it before downloading. */
   var LETTER_TO = 'مدیریت محترم پروژه دسترسی به آزادراه تهران-شمال جناب آقای دکتر پروانه';
   var LETTER_BODY = 'با سلام, احتراما بدینوسیله به استحضار میرساند جهت تجهیز و اماده سازی کارگاه در تاریخ های ذیل نفرات با کارگاه همکاری نمودند';
-  var TABS = [['sheet', 'کارکرد روزانه'], ['agg', 'کارکرد تجمیعی ماهانه'], ['att', 'حضور و غیاب ماهانه'], ['workers', 'کارگران'], ['invoice', 'فاکتور شاتکریت کوهسار'], ['statement', 'حساب مالی صورت وضعیت']];
+  var TABS = [['sheet', 'کارکرد روزانه'], ['agg', 'کارکرد تجمیعی ماهانه'], ['att', 'حضور و غیاب ماهانه'], ['workers', 'کارگران'], ['invoice', 'فاکتور شاتکریت کوهسار'], ['statement', 'حساب مالی صورت وضعیت'], ['tahkim', 'عملیات تحکیم']];
   /* Headings of the attendance sheet (the same texts are used by the Excel file). */
   var SITE = 'کارگاه تونل دسترسی تهران_شمال پروژه شهران';
   var CONTRACTOR = 'پیمانکار اسکندری';
@@ -594,6 +594,7 @@
 
     /* ---- loading ---- */
     async function load() {
+      if (tab === 'tahkim') { seq += 1; return tahkim.load(); }   // re-reads the workers; the rest is typed
       if (tab === 'invoice' || tab === 'statement') { seq += 1; return; }   // nothing to fetch: everything on this tab is typed
       var mine = ++seq, rg = J.monthRange(shown.jy, shown.jm), q = '?from=' + rg.from + '&to=' + rg.to;
       var calls = tab === 'workers' ? [api('GET', '/workers')]
@@ -638,13 +639,15 @@
         table ? h('div', { class: 'export' }, exportButton(table, 'xlsx', 'دانلود Excel', letter && letterQuery), exportButton(table, 'csv', 'دانلود CSV')) : null,
         body);
     }
+    var tahkim = root.TahkimCard.create();
     var panels = {
       sheet: h('div', { class: 'panel' }, sheetForm, section('کارکرد روزانهٔ ثبت‌شده', sheetBox, 'time-sheet')),
       agg: h('div', { class: 'panel' }, section('کارکرد تجمیعی ماهانه', aggBox, 'aggregated-work', true)),
       workers: h('div', { class: 'panel' }, workerForm, section('کارگران', workersBox)),
       att: h('div', { class: 'panel' }, section('حضور و غیاب ماهانه', attBox, 'attendance', false, h('div', { class: 'fields att-role' }, field('سمت', attRole)))),
       invoice: invoicePanel,
-      statement: h('div', { class: 'panel' }, root.StatementCard.create())
+      statement: h('div', { class: 'panel' }, root.StatementCard.create()),
+      tahkim: tahkim.node
     };
     var tabButtons = {};
     var tabBar = h('div', { class: 'tabs', role: 'tablist' });
@@ -658,7 +661,7 @@
         panels[k].hidden = k !== key;
         tabButtons[k].setAttribute('aria-selected', k === key ? 'true' : 'false');
       });
-      monthPicker.hidden = key === 'workers' || key === 'invoice' || key === 'statement';
+      monthPicker.hidden = key === 'workers' || key === 'invoice' || key === 'statement' || key === 'tahkim';
       msg.textContent = ''; msg.className = 'msg';
       return load();
     }
@@ -668,7 +671,7 @@
         h('div', { class: 'wrap head-row' },
           h('div', {}, h('p', { class: 'eyebrow', text: 'کارکرد روزانهٔ کارگران' }), h('h2', { text: 'پروژه شهران' })),
           monthPicker)),
-      h('div', { class: 'wrap stack' }, tabBar, msg, panels.sheet, panels.agg, panels.workers, panels.att, panels.invoice, panels.statement),
+      h('div', { class: 'wrap stack' }, tabBar, msg, panels.sheet, panels.agg, panels.workers, panels.att, panels.invoice, panels.statement, panels.tahkim),
       dlg
     );
     return setTab('sheet');

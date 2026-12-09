@@ -1,0 +1,224 @@
+/* Shahran tab «عملیات تحکیم»: the table of operations done (عملیات‌های انجام شده) and the deposit table worked out from
+   it (واریزی شاتکریت). Everything is typed here and never stored; the server (shahran/backend/tahkim.py) turns it into
+   the Excel files. The workers come from /api/shahran/workers. Limits and rounding are the same as in tahkim.py. */
+(function (root) {
+  'use strict';
+  var J = root.Jalali;
+  var MONEY_MAX = 10000000000000n;   // every amount and every row total
+  var QTY_MAX = 1000000n;            // metrage
+  var MAX_ROWS = 50;
+  var OPERATIONS = [['mesh', 'مش بندی'], ['shot', 'شات']];
+  var ROW_HEADS = ['ردیف', 'اسامی نفرات', 'تعداد نفرات', 'عملیات', 'متراژ', 'قیمت هر متر', 'قیمت کل', 'سهم هر نفر', ''];
+  var DEP_HEADS = ['کارگر', 'عملیات‌های انجام شده', 'مبلغ کارکرد کل', 'کسورات کل', 'مبلغ قابل پرداخت'];
+  var created = 0;
+
+  function el(tag, props) {
+    var e = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (k) {
+      if (k === 'text') e.textContent = props[k];
+      else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), props[k]);
+      else e.setAttribute(k, props[k]);
+    });
+    for (var i = 2; i < arguments.length; i += 1) if (arguments[i] != null) e.append(arguments[i]);
+    return e;
+  }
+  function input(name, mode, label) {
+    return el('input', { name: name, type: 'text', autocomplete: 'off', inputmode: mode, 'aria-label': label });
+  }
+  function th(text) { return el('th', { text: text }); }
+  function money(n) { return J.fa(n.toLocaleString('en-US')).replace(/,/g, '٬'); }
+  /* What the person typed -> BigInt, or null when it is not a whole number. An empty box is 0 unless it is required. */
+  function amount(text, required) {
+    var s = J.en(text).replace(/[٬,\s]/g, '');
+    if (!s) return required ? null : 0n;
+    return /^\d+$/.test(s) ? BigInt(s) : null;
+  }
+  /* Metrage with up to 3 decimals: {text: '10.5', thousandths: 10500n} or null. */
+  function quantity(text) {
+    var m = /^(\d+)(?:\.(\d{1,3}))?$/.exec(J.en(text).replace(/[٬,\s]/g, '').replace(/٫/g, '.'));
+    return m ? { text: m[1] + (m[2] ? '.' + m[2] : ''), thousandths: BigInt(m[1] + (m[2] || '').padEnd(3, '0')) } : null;
+  }
+  function say(p, text) { p.textContent = text; p.className = text ? 'msg error' : 'msg'; }
+
+  function create() {
+    var id = ++created, seq = 0;
+    var workers = [], byId = {};     // from the server, in name order
+    var rows = [], depRows = [], dedInputs = {};   // dedInputs: worker id -> the کسورات box (kept while the list refreshes)
+    var msgRows = el('p', { class: 'msg', role: 'alert' });
+    var msgDep = el('p', { class: 'msg', role: 'alert' });
+    var frame = el('iframe', { name: 'tahkim_download_' + id, title: 'دانلود', hidden: '' });   // the download lands here, so the page stays
+    var rowsBody = el('tbody');
+    var depBody = el('tbody');
+    var addBtn = el('button', { type: 'button', class: 'secondary', text: 'افزودن ردیف', onclick: function () { addRow(); } });
+
+    /* ---- the names box of a row: chosen workers as chips, and a list to add one more ---- */
+    function renderNames(r) {
+      var pick = el('select', { name: 'tahkim_worker', 'aria-label': 'افزودن کارگر' });
+      pick.append(el('option', { value: '', text: 'افزودن کارگر…' }));
+      workers.forEach(function (w) {
+        if (r.ids.indexOf(w.worker_id) < 0) pick.append(el('option', { value: String(w.worker_id), text: w.full_name }));
+      });
+      pick.addEventListener('change', function () {
+        if (!pick.value) return;
+        r.ids.push(+pick.value);
+        renderNames(r); recalc();
+        r.names.lastChild.focus();
+      });
+      r.names.replaceChildren();
+      r.ids.forEach(function (wid) {
+        r.names.append(el('span', { class: 'chip' }, byId[wid].full_name,
+          el('button', { type: 'button', text: '×', 'aria-label': 'حذف ' + byId[wid].full_name, onclick: function () {
+            r.ids.splice(r.ids.indexOf(wid), 1);
+            renderNames(r); recalc();
+            r.names.lastChild.focus();
+          } })));
+      });
+      r.names.append(pick);
+    }
+
+    function newRow() {
+      var r = { ids: [], num: el('td'), names: el('td', { class: 'names' }), count: input('tahkim_count', 'numeric', 'تعداد نفرات'),
+        op: el('select', { name: 'tahkim_operation', 'aria-label': 'عملیات' }), metrage: input('tahkim_metrage', 'decimal', 'متراژ'),
+        price: input('tahkim_price', 'numeric', 'قیمت هر متر'), total: el('td', { class: 'num' }), share: el('td', { class: 'num' }) };
+      r.op.append(el('option', { value: '', text: '—' }));
+      OPERATIONS.forEach(function (o) { r.op.append(el('option', { value: o[0], text: o[1] })); });
+      r.tr = el('tr', {}, r.num, r.names, el('td', {}, r.count), el('td', {}, r.op), el('td', {}, r.metrage), el('td', {}, r.price),
+        r.total, r.share,
+        el('td', { class: 'row-actions' }, el('button', { type: 'button', class: 'danger', text: 'حذف', onclick: function () { removeRow(r); } })));
+      renderNames(r);
+      return r;
+    }
+    function addRow() { var r = newRow(); rows.push(r); rowsBody.append(r.tr); recalc(); return r; }
+    function removeRow(r) {
+      rows.splice(rows.indexOf(r), 1);
+      r.tr.remove();
+      if (!rows.length) addRow(); else recalc();
+    }
+
+    /* ---- the deposit table: one row for every worker, built once per worker list; recalc only fills the cells ---- */
+    function renderDeposits() {
+      depBody.replaceChildren();
+      depRows = workers.map(function (w) {
+        var ded = dedInputs[w.worker_id] || (dedInputs[w.worker_id] = input('tahkim_deduction', 'numeric', ''));
+        var d = { w: w, ops: el('td', { class: 'num' }), earned: el('td', { class: 'num' }), ded: ded, payable: el('td', { class: 'num' }) };
+        ded.setAttribute('aria-label', 'کسورات ' + w.full_name);
+        depBody.append(el('tr', {}, el('td', { text: w.full_name }), d.ops, d.earned, el('td', {}, ded), d.payable));
+        return d;
+      });
+      if (!workers.length) depBody.append(el('tr', {}, el('td', { class: 'empty', colspan: '5', text: 'ابتدا از تب «کارگران» کارگر اضافه کنید.' })));
+    }
+
+    /* Fills every computed cell. Returns what the downloads need:
+       rows (to send), first (the first problem in the rows, in Farsi), live (a count that does not match the names),
+       people (every worker with the deduction, to send) and depError (the first problem in the deductions). */
+    function analyse() {
+      var sendRows = [], problems = [], earned = {}, ops = {}, depError = '', people = [];
+      rows.forEach(function (r, i) {
+        var n = i + 1, v = [r.count.value.trim(), r.op.value, r.metrage.value.trim(), r.price.value.trim()];
+        var c = amount(v[0], true), q = quantity(v[2]), p = amount(v[3], true), total, share, text = '', mismatch = false;
+        r.num.textContent = J.fa(n);
+        r.total.textContent = r.share.textContent = '—';
+        if (!r.ids.length && !v.some(Boolean)) text = 'این ردیف خالی است؛ آن را کامل یا حذف کنید.';
+        else if (!r.ids.length) text = 'حداقل یک کارگر انتخاب کنید.';
+        else if (c === null || c < 1n) text = 'تعداد نفرات باید یک عدد صحیح مثبت باشد.';
+        else if (c !== BigInt(r.ids.length)) {
+          mismatch = true;
+          text = 'تعداد نفرات (' + J.fa(c) + ') با تعداد کارگران انتخاب‌شده (' + J.fa(r.ids.length) + ') برابر نیست.';
+        } else if (!v[1]) text = 'عملیات را انتخاب کنید.';
+        else if (!q) text = 'متراژ باید یک عدد (حداکثر با سه رقم اعشار) باشد.';
+        else if (p === null) text = 'قیمت هر متر باید یک عدد صحیح صفر یا بیشتر باشد.';
+        else {
+          total = (q.thousandths * p + 500n) / 1000n;   // متراژ × قیمت هر متر, whole rials, halves round up
+          if (q.thousandths > QTY_MAX * 1000n || p > MONEY_MAX || total > MONEY_MAX) text = 'متراژ یا قیمت بیش از حد مجاز است.';
+        }
+        if (text) { problems.push({ text: 'ردیف ' + J.fa(n) + ': ' + text, mismatch: mismatch }); return; }
+        share = (2n * total + c) / (2n * c);            // قیمت کل ÷ تعداد نفرات, whole rials, halves round up
+        r.total.textContent = money(total);
+        r.share.textContent = money(share);
+        sendRows.push({ workers: r.ids.map(function (wid) { return byId[wid].full_name; }), count: Number(c), operation: v[1],
+          metrage: q.text, unit_price: Number(p) });
+        r.ids.forEach(function (wid) {
+          earned[wid] = (earned[wid] || 0n) + share;
+          (ops[wid] = ops[wid] || []).push(n);
+        });
+      });
+
+      depRows.forEach(function (d) {
+        var e = earned[d.w.worker_id] || 0n, ded = amount(d.ded.value, false), name = '«' + d.w.full_name + '»';
+        d.ops.textContent = ops[d.w.worker_id] ? ops[d.w.worker_id].map(function (x) { return J.fa(x); }).join('، ') : '—';
+        d.earned.textContent = money(e);
+        d.payable.textContent = '—';
+        if (ded === null || ded > MONEY_MAX) depError = depError || 'کسورات ' + name + ' باید یک عدد صحیح صفر یا بیشتر باشد.';
+        else if (ded > e) depError = depError || 'کسورات ' + name + ' از مبلغ کارکرد کل بیشتر است.';
+        else {
+          d.payable.textContent = money(e - ded);
+          people.push({ name: d.w.full_name, deduction: Number(ded) });
+        }
+      });
+      return { rows: sendRows, first: problems.length ? problems[0].text : '',
+        live: (problems.filter(function (p) { return p.mismatch; })[0] || {}).text || '', people: people, depError: depError };
+    }
+
+    function recalc() {
+      var a = analyse();
+      say(msgRows, a.live);
+      say(msgDep, '');
+      addBtn.disabled = rows.length >= MAX_ROWS;
+      return a;
+    }
+
+    function download(table) {
+      var a = analyse(), err = a.first || (table === 'deposits' ? a.depError : ''), form;
+      say(table === 'deposits' ? msgDep : msgRows, err);
+      if (err) return;
+      /* A plain form post, like the invoice: it has no size limit like a link and downloads the same way as the other buttons. */
+      form = el('form', { method: 'post', action: '/api/shahran/export/tahkim', target: 'tahkim_download_' + id, hidden: '' },
+        el('input', { type: 'hidden', name: 'data', value: JSON.stringify({ table: table, rows: a.rows, workers: table === 'deposits' ? a.people : [] }) }));
+      node.append(form);
+      form.submit();
+      form.remove();
+    }
+    function downloadButton(table) {
+      return el('button', { type: 'button', text: 'دانلود Excel', onclick: function () { download(table); } });
+    }
+
+    /* Reads the workers again (the list may have changed in the «کارگران» tab) and keeps what was typed. */
+    async function load() {
+      var mine = ++seq, res, list;
+      try {
+        res = await fetch('/api/shahran/workers');
+        if (!res.ok) throw new Error(res.status);
+        list = await res.json();
+      } catch (e) {
+        if (mine === seq) say(msgRows, 'ارتباط با سرور برقرار نشد.');
+        return;
+      }
+      if (mine !== seq) return;
+      workers = list; byId = {};
+      workers.forEach(function (w) { byId[w.worker_id] = w; });
+      rows.forEach(function (r) {
+        r.ids = r.ids.filter(function (wid) { return byId[wid]; });   // a worker deleted meanwhile leaves the row
+        renderNames(r);
+      });
+      renderDeposits();
+      recalc();
+    }
+
+    var node = el('div', { class: 'panel' },
+      el('section', { class: 'card' }, el('h2', { text: 'عملیات‌های انجام شده' }),
+        el('div', { class: 'scroll' }, el('table', { class: 'items' }, el('thead', {}, el('tr', {}, ...ROW_HEADS.map(th))), rowsBody)),
+        msgRows,
+        el('div', { class: 'actions' }, addBtn, downloadButton('operations'))),
+      el('section', { class: 'card' }, el('h2', { text: 'واریزی شاتکریت' }),
+        el('div', { class: 'scroll' }, el('table', { class: 'items' }, el('thead', {}, el('tr', {}, ...DEP_HEADS.map(th))), depBody)),
+        msgDep,
+        el('div', { class: 'actions' }, downloadButton('deposits'))),
+      frame);
+    node.addEventListener('input', recalc);    // typing in any box
+    node.addEventListener('change', recalc);   // choosing an operation
+    addRow();
+    return { node: node, load: load };
+  }
+
+  root.TahkimCard = { create: create };
+})(this);
