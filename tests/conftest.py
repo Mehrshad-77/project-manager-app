@@ -45,7 +45,7 @@ def database():
     _psql(test_url, "002_daily_totals_view.sql")
     role_sql = (DB_DIR / "003_app_role.sql").read_text().replace("me_app", TEST_ROLE)
     _psql(test_url, None, text=role_sql, app_password=TEST_PASSWORD)
-    for name in ("001_schema_and_tables.sql", "002_views.sql"):
+    for name in ("001_schema_and_tables.sql", "002_views.sql", "004_tahkim_tables.sql"):
         _psql(test_url, None, text=(SHAHRAN_DB_DIR / name).read_text())
     grants = (SHAHRAN_DB_DIR / "003_app_grants.sql").read_text().replace("me_app", TEST_ROLE)
     _psql(test_url, None, text=grants)

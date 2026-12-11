@@ -1,26 +1,31 @@
-"""shahran: the consolidation tab (عملیات تحکیم) as print-ready Excel files: the table of operations done
-(عملیات‌های انجام شده) and the deposit table worked out from it (واریزی شاتکریت).
-Nothing is stored: the page sends what the person typed and gets the .xlsx back."""
+"""shahran: the consolidation tab (عملیات تحکیم): the table of operations done (عملیات‌های انجام شده) is saved in the
+database (tahkim_rows / tahkim_row_workers, see shahran/db/004), and both it and the deposit table worked out from it
+(واریزی شاتکریت) download as print-ready Excel files. The Excel files are built from what the page sends (so unsaved
+rows can be downloaded too); the advances typed in the deposit table are not stored."""
 import io
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal
 from urllib.parse import parse_qs
 
-from fastapi import APIRouter, HTTPException, Request, Response
+import psycopg
+from fastapi import APIRouter, HTTPException, Path, Request, Response
 from openpyxl import Workbook
 from openpyxl.styles import Border, Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.properties import PageSetupProperties
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.db import db
 from app.export import CELL, HEAD_FILL, MEDIUM, THIN, XLSX_TYPE, _height
 
 router = APIRouter()  # included by shahran/backend/routes.py
 
 MONEY_MAX = 10**13  # every amount and every row total (the same limit as the invoice)
 MAX_ROWS = 50
+INT_MAX = 2_147_483_647  # PostgreSQL INTEGER limit
+BIGINT_MAX = 9_223_372_036_854_775_807
 MAX_PEOPLE = 1000
-OPERATIONS = {"mesh": "مش بندی", "shot": "شات", "mesh-shot": "مش و شات"}  # the operation names in the operations table
+OPERATIONS = {"mesh": "مش بندی", "shot": "شات"}
 TITLES = {"operations": "عملیات‌های انجام شده", "deposits": "واریزی شاتکریت"}
 HEADERS = {
     "operations": ["ردیف", "اسامی نفرات", "تعداد نفرات", "عملیات", "متراژ", "قیمت هر متر", "قیمت کل", "سهم هر نفر"],
@@ -32,12 +37,11 @@ Name = Annotated[str, Field(min_length=1, max_length=100)]
 
 
 # ---------- what the page sends ----------
-class Row(BaseModel):
-    """One operation: who did it, how much, at what price."""
+class RowCore(BaseModel):
+    """What every operation row has: how it was done, how much, at what price. The count is the number of workers."""
     model_config = ConfigDict(str_strip_whitespace=True)
-    workers: list[Name] = Field(min_length=1, max_length=MAX_PEOPLE)  # اسامی نفرات
-    count: int = Field(strict=True, ge=1, le=MAX_PEOPLE)  # تعداد نفرات: must equal the number of names
-    operation: Literal["mesh", "shot", "mesh-shot"]
+    count: int = Field(strict=True, ge=1, le=MAX_PEOPLE)  # تعداد نفرات: must equal the number of workers
+    operation: Literal["mesh", "shot"]
     metrage: Decimal = Field(ge=0, le=10**6, decimal_places=3)
     unit_price: int = Field(strict=True, ge=0, le=MONEY_MAX)  # قیمت هر متر, rials
 
@@ -50,13 +54,22 @@ class Row(BaseModel):
         return (2 * self.total + self.count) // (2 * self.count)
 
     @model_validator(mode="after")
-    def _consistent(self):
+    def _total_fits(self):
+        if self.total > MONEY_MAX:
+            raise ValueError(f"metrage x unit price is above {MONEY_MAX}")
+        return self
+
+
+class Row(RowCore):
+    """A row of the Excel request: the workers are named."""
+    workers: list[Name] = Field(min_length=1, max_length=MAX_PEOPLE)  # اسامی نفرات
+
+    @model_validator(mode="after")
+    def _names(self):
         if len(set(self.workers)) != len(self.workers):
             raise ValueError("a worker is listed twice in one row")
         if self.count != len(self.workers):
             raise ValueError("count must equal the number of names")
-        if self.total > MONEY_MAX:
-            raise ValueError(f"metrage x unit price is above {MONEY_MAX}")
         return self
 
 
@@ -184,3 +197,95 @@ async def export_tahkim(request: Request):
         raise HTTPException(422, str(e))
     return Response(tahkim_xlsx(tahkim), media_type=XLSX_TYPE,
                     headers={"Content-Disposition": f'attachment; filename="shahran-tahkim-{tahkim.table}.xlsx"'})
+
+
+# ---------- saving the rows of the first table ----------
+class RowIn(RowCore):
+    """A row to save: the workers are given by id."""
+    worker_ids: list[Annotated[int, Field(strict=True, gt=0, le=INT_MAX)]] = Field(min_length=1, max_length=MAX_PEOPLE)
+
+    @model_validator(mode="after")
+    def _ids(self):
+        if len(set(self.worker_ids)) != len(self.worker_ids):
+            raise ValueError("a worker is listed twice in one row")
+        if self.count != len(self.worker_ids):
+            raise ValueError("count must equal the number of workers")
+        return self
+
+
+class RowOut(BaseModel):
+    row_id: int
+    worker_ids: list[int]  # in name order
+    operation: str
+    metrage: str  # '62', '10.5', '0.001': never '62.000'
+    unit_price: int
+
+
+RowPath = Path(gt=0, le=BIGINT_MAX)
+
+
+def _rows(conn, row_id=None) -> list[dict]:
+    rows = conn.execute(
+        """SELECT r.row_id, r.operation, r.metrage, r.unit_price,
+                  coalesce(array_agg(rw.worker_id ORDER BY w.full_name, w.worker_id)
+                           FILTER (WHERE rw.worker_id IS NOT NULL), '{}') AS worker_ids
+           FROM shahran.tahkim_rows r
+           LEFT JOIN shahran.tahkim_row_workers rw USING (row_id)
+           LEFT JOIN shahran.workers w ON w.worker_id = rw.worker_id
+           WHERE %s::bigint IS NULL OR r.row_id = %s
+           GROUP BY r.row_id ORDER BY r.row_id""",
+        (row_id, row_id),
+    ).fetchall()
+    for r in rows:
+        r["metrage"] = format(r["metrage"].normalize(), "f")
+    return rows
+
+
+def _save(row_id, body: RowIn) -> dict:
+    """Insert (row_id None) or replace a row and its workers in one transaction."""
+    try:
+        with db() as conn:
+            if row_id is None:
+                if conn.execute("SELECT count(*) AS n FROM shahran.tahkim_rows").fetchone()["n"] >= MAX_ROWS:
+                    raise HTTPException(409, f"at most {MAX_ROWS} rows can be saved")
+                row_id = conn.execute(
+                    "INSERT INTO shahran.tahkim_rows (operation, metrage, unit_price) VALUES (%s, %s, %s) RETURNING row_id",
+                    (body.operation, body.metrage, body.unit_price)).fetchone()["row_id"]
+            else:
+                if not conn.execute(
+                        "UPDATE shahran.tahkim_rows SET operation = %s, metrage = %s, unit_price = %s WHERE row_id = %s RETURNING 1 AS ok",
+                        (body.operation, body.metrage, body.unit_price, row_id)).fetchone():
+                    raise HTTPException(404, "row not found")
+                conn.execute("DELETE FROM shahran.tahkim_row_workers WHERE row_id = %s", (row_id,))
+            conn.cursor().executemany("INSERT INTO shahran.tahkim_row_workers (row_id, worker_id) VALUES (%s, %s)",
+                                      [(row_id, w) for w in body.worker_ids])
+            return _rows(conn, row_id)[0]
+    except psycopg.errors.ForeignKeyViolation:
+        raise HTTPException(409, "a worker does not exist")
+
+
+@router.get("/tahkim-rows", response_model=list[RowOut])
+def list_rows():
+    """The saved rows of عملیات‌های انجام شده, oldest first."""
+    with db() as conn:
+        return _rows(conn)
+
+
+@router.post("/tahkim-rows", status_code=201, response_model=RowOut)
+def create_row(body: RowIn):
+    """Save a new row. 409 if a worker does not exist or 50 rows are already saved."""
+    return _save(None, body)
+
+
+@router.put("/tahkim-rows/{row_id}", response_model=RowOut)
+def replace_row(body: RowIn, row_id: int = RowPath):
+    """Replace a saved row (all of it). 404 if it is gone."""
+    return _save(row_id, body)
+
+
+@router.delete("/tahkim-rows/{row_id}", status_code=204)
+def delete_row(row_id: int = RowPath):
+    with db() as conn:
+        if not conn.execute("DELETE FROM shahran.tahkim_rows WHERE row_id = %s RETURNING 1 AS ok", (row_id,)).fetchone():
+            raise HTTPException(404, "row not found")
+    return Response(status_code=204)

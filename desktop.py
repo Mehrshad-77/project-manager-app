@@ -37,7 +37,7 @@ PG_STOP_TIMEOUT = 120
 # Plain SQL files that are safe to re-run; applied at every start of the embedded database. (The 003 files only create
 # the limited "me_app" role, which a private single-user database does not need.)
 SCHEMA = ("qaem/db/001_schema_and_table.sql", "qaem/db/002_daily_totals_view.sql",
-          "shahran/db/001_schema_and_tables.sql", "shahran/db/002_views.sql")
+          "shahran/db/001_schema_and_tables.sql", "shahran/db/002_views.sql", "shahran/db/004_tahkim_tables.sql")
 
 
 def free_port() -> int:

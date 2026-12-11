@@ -11,10 +11,28 @@ const check = (name, cond, extra) => { checks++; if (!cond) { failures++; consol
 const WORKERS = [{ worker_id: 1, full_name: 'Ali' }, { worker_id: 2, full_name: 'Hasan' }, { worker_id: 3, full_name: 'Mina' },
   { worker_id: 4, full_name: 'Reza' }, { worker_id: 5, full_name: 'Zed' }];   // the API answers in name order
 let list = WORKERS, down = false;
-const fetched = [], sent = [];
+const calls = [], sent = [];          // every request the page makes: {method, url, body}
+let store = [], nextId = 1, failNext = null, confirmAnswer = true;   // the fake database of saved rows
 const dom = new JSDOM('<body></body>', { runScripts: 'outside-only' });
 const w = dom.window;
-w.fetch = async (url) => { fetched.push(url); if (down) throw new Error('offline'); return { ok: true, json: async () => list }; };
+w.confirm = () => confirmAnswer;
+const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
+w.fetch = async (url, o = {}) => {   // /api/shahran/workers and the saved rows (tahkim-rows), like the real server
+  const method = o.method || 'GET', body = o.body ? JSON.parse(o.body) : undefined;
+  calls.push({ method, url, body });
+  if (down) throw new Error('offline');
+  if (url === '/api/shahran/workers') return reply(200, list);
+  if (method !== 'GET' && failNext) { const f = failNext; failNext = null; return reply(f.status, { detail: f.detail || 'x' }); }
+  const names = (ids) => ids.slice().sort((a, b) => list.find((x) => x.worker_id === a).full_name.localeCompare(list.find((x) => x.worker_id === b).full_name));
+  const id = Number(url.split('/')[4]);
+  if (url === '/api/shahran/tahkim-rows' && method === 'GET') return reply(200, store);
+  if (url === '/api/shahran/tahkim-rows' && method === 'POST') { const r = { row_id: nextId++, ...body, worker_ids: names(body.worker_ids) }; delete r.count; store.push(r); return reply(201, r); }
+  const i = store.findIndex((x) => x.row_id === id);
+  if (i < 0) return reply(404, { detail: 'row not found' });
+  if (method === 'PUT') { store[i] = { row_id: id, ...body, worker_ids: names(body.worker_ids) }; delete store[i].count; return reply(200, store[i]); }
+  if (method === 'DELETE') { store.splice(i, 1); return { ok: true, status: 204 }; }
+  return reply(500, {});
+};
 w.HTMLFormElement.prototype.submit = function () {   // jsdom cannot submit forms: record what the page would post
   sent.push({ method: this.method, action: this.getAttribute('action'), target: this.target, data: this.elements.data.value, inDom: this.isConnected });
 };
@@ -44,9 +62,9 @@ const fire = (e, type) => e.dispatchEvent(new w.Event(type, { bubbles: true, can
 
   // ---------- before the workers arrive, then the first load ----------
   check('two cards with the headings the person asked for', $$('section > h2', root).map(text).join('|') === 'عملیات‌های انجام شده|واریزی شاتکریت', $$('h2', root).map(text));
-  check('nothing is fetched until load()', fetched.length === 0);
+  check('nothing is fetched until load()', calls.length === 0);
   await card.load();
-  check('load() asks the server for the workers', fetched.length === 1 && fetched[0] === '/api/shahran/workers', fetched);
+  check('load() asks the server for the workers and the saved rows', calls.map((c) => c.url).join() === '/api/shahran/workers,/api/shahran/tahkim-rows', calls);
   check('first table: the 8 columns in the asked order (+ a delete column)', $$('thead th', tables[0]).map(text).join('|') === 'ردیف|اسامی نفرات|تعداد نفرات|عملیات|متراژ|قیمت هر متر|قیمت کل|سهم هر نفر|', $$('thead th', tables[0]).map(text));
   check('second table: the 7 columns in the asked order (the two advances sit before کسورات کل)', $$('thead th', tables[1]).map(text).join('|') === 'کارگر|عملیات‌های انجام شده|مبلغ کارکرد کل|مساعده شخصی|مساعده اتاق|کسورات کل|مبلغ قابل پرداخت');
   check('starts with one empty row, numbered ۱, and no error shown', rowEls().length === 1 && cell(rowEls()[0], 0) === '۱' && rowMsg() === '' && rowEls()[0].children.length === 9);
@@ -193,12 +211,14 @@ const fire = (e, type) => e.dispatchEvent(new w.Event(type, { bubbles: true, can
   buttons()[0].click();
   check('which cannot be downloaded', rowMsg() === 'ردیف ۱: این ردیف خالی است؛ آن را کامل یا حذف کنید.');
 
+  calls.length = 0;
   // ---------- the worker list changes in the «کارگران» tab: reload keeps what was typed ----------
   const q1 = rowEls()[0];
   fill(q1, ['Ali', 'Reza', 'Hasan', 'Zed'], '4', 'mesh', '62', '300000');
   adv('Ali', '۹۰۰');
   list = [WORKERS[0], WORKERS[1], { worker_id: 6, full_name: 'Zara' }, WORKERS[4]];   // Mina and Reza deleted, Zara added
   await card.load();
+  check('reload asks for the workers only (the saved rows are read once)', calls.map((c) => c.url).join() === '/api/shahran/workers', calls);
   check('reload: a deleted worker leaves the row (and the count mismatch is reported)', chips(q1).join() === 'Ali,Hasan,Zed' && rowMsg().includes('(۴)') && rowMsg().includes('(۳)'), [chips(q1), rowMsg()]);
   check('reload: second table shows the new worker list in order, typed advances kept', dep().map((r) => r[0]).join('|') === 'Ali|Hasan|Zara|Zed' && dep()[0][3] === '۹۰۰' && dep()[3][3] === '4000000' && dep()[3][4] === '650000', dep());
   check('reload: new worker can be picked', options($('[name=tahkim_worker]', q1)) === 'افزودن کارگر…|Zara');
@@ -213,6 +233,94 @@ const fire = (e, type) => e.dispatchEvent(new w.Event(type, { bubbles: true, can
   check('server down: Farsi message, nothing breaks', rowMsg() === 'ارتباط با سرور برقرار نشد.');
   down = false; await card.load();
   check('server back: message gone', rowMsg() === '' || rowMsg().startsWith('ردیف'));
+
+  // ---------- saving the rows of the first table ----------
+  list = WORKERS; await card.load();
+  while (rowEls().length > 1) $$('.row-actions .danger', rowEls()[0])[0].click();
+  $$('.row-actions .danger', rowEls()[0])[0].click();
+  const s1 = rowEls()[0], saveBtn = (tr) => $$('.row-actions button', tr)[0], writes = () => calls.filter((c) => c.method !== 'GET');
+  calls.length = 0;
+  check('a new row is a draft: the button says ذخیره and is enabled', text(saveBtn(s1)) === 'ذخیره' && !saveBtn(s1).disabled);
+  saveBtn(s1).click(); await sleep(5);
+  check('saving an empty row is refused in Farsi and sends nothing', writes().length === 0 && rowMsg() === 'ردیف ۱: این ردیف خالی است؛ آن را کامل یا حذف کنید.', rowMsg());
+  fill(s1, ['Reza', 'Ali'], '3', 'shot', '10.5', '1000001');
+  saveBtn(s1).click(); await sleep(5);
+  check('saving a row whose count does not match is refused and sends nothing', writes().length === 0 && rowMsg().includes('(۳)') && rowMsg().includes('(۲)'), rowMsg());
+  set(s1, 'tahkim_count', '2');
+  saveBtn(s1).click(); await sleep(5);
+  check('a good row is posted with ids, count, operation, metrage and price', writes().length === 1 && writes()[0].method === 'POST' && writes()[0].url === '/api/shahran/tahkim-rows' &&
+    JSON.stringify(writes()[0].body) === JSON.stringify({ worker_ids: [4, 1], count: 2, operation: 'shot', metrage: '10.5', unit_price: 1000001 }), writes());
+  check('saved: Farsi message in the success style, the button says ذخیره‌شده and is disabled', $$('.msg', root)[0].className === 'msg ok' && rowMsg() === 'ردیف ذخیره شد.' &&
+    text(saveBtn(s1)) === 'ذخیره‌شده' && saveBtn(s1).disabled && store.length === 1, [rowMsg(), text(saveBtn(s1))]);
+  set(s1, 'tahkim_price', '2000000');
+  check('editing a saved row makes it «ذخیره تغییرات» (enabled)', text(saveBtn(s1)) === 'ذخیره تغییرات' && !saveBtn(s1).disabled);
+  saveBtn(s1).click(); await sleep(5);
+  check('...and saving it PUTs the whole row to its own address', writes().length === 2 && writes()[1].method === 'PUT' && writes()[1].url === '/api/shahran/tahkim-rows/1' &&
+    writes()[1].body.unit_price === 2000000 && store.length === 1 && store[0].unit_price === 2000000 && text(saveBtn(s1)) === 'ذخیره‌شده', writes());
+  pick(s1, 'Hasan'); set(s1, 'tahkim_count', '3');
+  check('choosing another worker also counts as a change', text(saveBtn(s1)) === 'ذخیره تغییرات');
+  saveBtn(s1).click(); await sleep(5);
+  check('saved again with the three workers', JSON.stringify(store[0].worker_ids) === '[1,2,4]' && writes().length === 3);
+
+  $$('.chip button', s1)[2].click();    // take Hasan (the last chosen of the three) off the row
+  check('removing a worker from a saved row also counts as a change', text(saveBtn(s1)) === 'ذخیره تغییرات' && !saveBtn(s1).disabled && chips(s1).length === 2);
+  pick(s1, 'Hasan');
+  saveBtn(s1).click(); await sleep(5);
+  check('...and saves cleanly again', text(saveBtn(s1)) === 'ذخیره‌شده' && JSON.stringify(store[0].worker_ids) === '[1,2,4]');
+
+  // server problems are shown in Farsi; the row stays unsaved so nothing is lost
+  set(s1, 'tahkim_price', '5');
+  for (const [status, detail, expect] of [[0, null, 'ارتباط با سرور برقرار نشد.'], [422, 'x', 'اطلاعات واردشده معتبر نیست.'], [409, 'a worker does not exist', 'یکی از کارگران وجود ندارد؛ صفحه را دوباره باز کنید.'],
+                                         [409, 'at most 50 rows can be saved', 'حداکثر ۵۰ ردیف را می‌توان ذخیره کرد.'], [500, 'x', 'خطای غیرمنتظره‌ای رخ داد.']]) {
+    if (status === 0) down = true; else failNext = { status, detail };
+    saveBtn(s1).click(); await sleep(5); down = false;
+    check(`server answers ${status}: Farsi message, the row stays changed and can be saved again`, rowMsg() === expect && text(saveBtn(s1)) === 'ذخیره تغییرات' && !saveBtn(s1).disabled && store[0].unit_price === 2000000, [rowMsg(), text(saveBtn(s1))]);
+  }
+  saveBtn(s1).click(); await sleep(5);
+  check('then it saves', rowMsg() === 'ردیف ذخیره شد.' && store[0].unit_price === 5);
+  store.length = 0;      // somebody removed it behind our back
+  set(s1, 'tahkim_price', '6'); saveBtn(s1).click(); await sleep(5);
+  check('saving a row that is gone: Farsi 404, the row becomes a draft again', rowMsg() === 'این ردیف پیدا نشد؛ شاید قبلاً حذف شده باشد.' && text(saveBtn(s1)) === 'ذخیره', rowMsg());
+  saveBtn(s1).click(); await sleep(5);
+  check('...and saving once more creates it again (a new POST)', store.length === 1 && writes().slice(-1)[0].method === 'POST' && text(saveBtn(s1)) === 'ذخیره‌شده');
+
+  // deleting a saved row asks first, then removes it from the database
+  calls.length = 0; confirmAnswer = false;
+  $$('.row-actions .danger', s1)[0].click(); await sleep(5);
+  check('declined confirm: nothing deleted, nothing sent', writes().length === 0 && store.length === 1 && rowEls().length === 1);
+  confirmAnswer = true; $$('.row-actions .danger', s1)[0].click(); await sleep(5);
+  check('confirmed: DELETE sent, row gone from the database and the page (an empty draft takes its place)', writes().length === 1 && writes()[0].method === 'DELETE' && store.length === 0 &&
+    rowEls().length === 1 && rowEls()[0] !== s1 && rowMsg() === 'ردیف حذف شد.', [writes(), rowMsg()]);
+  fill(rowEls()[0], ['Ali'], '1', 'mesh', '1', '1');
+  saveBtn(rowEls()[0]).click(); await sleep(5);
+  failNext = { status: 500 }; $$('.row-actions .danger', rowEls()[0])[0].click(); await sleep(5);
+  check('a failed delete keeps the row and says why', rowEls().length === 1 && store.length === 1 && rowMsg() === 'خطای غیرمنتظره‌ای رخ داد.', rowMsg());
+  store.length = 0; $$('.row-actions .danger', rowEls()[0])[0].click(); await sleep(5);
+  check('deleting a row that is already gone is fine (404 counts as done)', rowEls()[0].querySelector('[name=tahkim_count]').value === '' && rowMsg() === 'ردیف حذف شد.', rowMsg());
+  check('a draft is deleted without asking and without a request', (() => { calls.length = 0; confirmAnswer = false; fill(rowEls()[0], ['Ali'], '1', 'mesh', '1', '1'); $$('.row-actions .danger', rowEls()[0])[0].click(); return writes().length === 0 && chips(rowEls()[0]).length === 0; })());
+  confirmAnswer = true;
+
+  // a page opened later shows the saved rows: ordered, complete, with the computed columns
+  store = [{ row_id: 7, worker_ids: [1, 4], operation: 'mesh', metrage: '62', unit_price: 300000 }, { row_id: 9, worker_ids: [2], operation: 'shot', metrage: '0.001', unit_price: 500 }];
+  const later = w.TahkimCard.create(); d.body.append(later.node);
+  const lrows = () => $$('tbody tr', $$('table', later.node)[0]);
+  await later.load();
+  check('opened later: the saved rows are shown instead of the empty draft, in order', lrows().length === 2 && lrows().map((tr) => cell(tr, 0)).join() === '۱,۲', lrows().length);
+  check('...with workers, count, operation, metrage and price filled in', JSON.stringify([chips(lrows()[0]), $('[name=tahkim_count]', lrows()[0]).value, $('[name=tahkim_operation]', lrows()[0]).value, $('[name=tahkim_metrage]', lrows()[0]).value, $('[name=tahkim_price]', lrows()[0]).value]) ===
+    JSON.stringify([['Ali', 'Reza'], '2', 'mesh', '62', '300000']) && $('[name=tahkim_operation]', lrows()[1]).value === 'shot' && $('[name=tahkim_metrage]', lrows()[1]).value === '0.001');
+  check('...and the computed columns and the second table (62 x 300,000 / 2 = 9,300,000 each)', cell(lrows()[0], 6) === '۱۸٬۶۰۰٬۰۰۰' && cell(lrows()[0], 7) === '۹٬۳۰۰٬۰۰۰' && cell(lrows()[1], 6) === '۱' &&
+    JSON.stringify($$('tbody tr', $$('table', later.node)[1]).slice(0, 3).map((tr) => [cell(tr, 0), cell(tr, 1), cell(tr, 2)])) === JSON.stringify([['Ali', '۱', '۹٬۳۰۰٬۰۰۰'], ['Hasan', '۲', '۱'], ['Mina', '—', '۰']]));
+  check('saved rows start as «ذخیره‌شده» (disabled): nothing to save', lrows().every((tr) => text(saveBtn(tr)) === 'ذخیره‌شده' && saveBtn(tr).disabled));
+  await later.load();
+  check('loading again does not duplicate the rows', lrows().length === 2);
+  const lbtn = $$('button', later.node).filter((b) => text(b) === 'دانلود Excel')[0];
+  sent.length = 0; lbtn.click();
+  check('saved rows can be downloaded to Excel like any other', sent.length === 1 && JSON.parse(sent[0].data).rows.length === 2 && JSON.parse(sent[0].data).rows[0].workers.join() === 'Ali,Reza');
+  store = []; const empty = w.TahkimCard.create(); d.body.append(empty.node); await empty.load();
+  check('nothing saved yet: one empty draft row', $$('tbody tr', $$('table', empty.node)[0]).length === 1 && text($$('.row-actions button', empty.node)[0]) === 'ذخیره');
+  down = true; const broken = w.TahkimCard.create(); d.body.append(broken.node); await broken.load(); down = false;
+  store = [{ row_id: 1, worker_ids: [1], operation: 'mesh', metrage: '1', unit_price: 1 }]; await broken.load();
+  check('if the saved rows could not be read, the next load tries again', $$('tbody tr', $$('table', broken.node)[0]).length === 1 && $('[name=tahkim_price]', broken.node).value === '1');
 
   // ---------- 50 rows is the limit ----------
   const add = $$('button', root).find((b) => text(b) === 'افزودن ردیف');

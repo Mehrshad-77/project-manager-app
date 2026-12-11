@@ -1,13 +1,14 @@
 /* Shahran tab «عملیات تحکیم»: the table of operations done (عملیات‌های انجام شده) and the deposit table worked out from
-   it (واریزی شاتکریت). Everything is typed here and never stored; the server (shahran/backend/tahkim.py) turns it into
-   the Excel files. The workers come from /api/shahran/workers. Limits and rounding are the same as in tahkim.py. */
+   it (واریزی شاتکریت). The rows of the first table are saved in the database one by one (the ذخیره button of a row);
+   the advances typed in the second table are not stored. The server (shahran/backend/tahkim.py) also turns what is on
+   the page into the Excel files. The workers come from /api/shahran/workers. Limits and rounding are the same as there. */
 (function (root) {
   'use strict';
   var J = root.Jalali;
   var MONEY_MAX = 10000000000000n;   // every amount and every row total
   var QTY_MAX = 1000000n;            // metrage
   var MAX_ROWS = 50;
-  var OPERATIONS = [['mesh', 'مش بندی'], ['shot', 'شات'], ['mesh-shot', 'مش و شات']];  // the operation names in the operations table
+  var OPERATIONS = [['mesh', 'مش بندی'], ['shot', 'شات']];
   var ROW_HEADS = ['ردیف', 'اسامی نفرات', 'تعداد نفرات', 'عملیات', 'متراژ', 'قیمت هر متر', 'قیمت کل', 'سهم هر نفر', ''];
   var DEP_HEADS = ['کارگر', 'عملیات‌های انجام شده', 'مبلغ کارکرد کل', 'مساعده شخصی', 'مساعده اتاق', 'کسورات کل', 'مبلغ قابل پرداخت'];
   var created = 0;
@@ -38,12 +39,33 @@
     var m = /^(\d+)(?:\.(\d{1,3}))?$/.exec(J.en(text).replace(/[٬,\s]/g, '').replace(/٫/g, '.'));
     return m ? { text: m[1] + (m[2] ? '.' + m[2] : ''), thousandths: BigInt(m[1] + (m[2] || '').padEnd(3, '0')) } : null;
   }
-  function say(p, text) { p.textContent = text; p.className = text ? 'msg error' : 'msg'; }
+  function say(p, text, ok) { p.textContent = text; p.className = text ? 'msg ' + (ok ? 'ok' : 'error') : 'msg'; }
+  async function api(method, path, body) {
+    var res, data = null;
+    try {
+      res = await fetch('/api/shahran' + path, {
+        method: method,
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined
+      });
+    } catch (e) {
+      return { status: 0, ok: false };
+    }
+    if (res.status !== 204) { try { data = await res.json(); } catch (e) { /* no body */ } }
+    return { status: res.status, ok: res.ok, data: data };
+  }
+  function errorText(r) {
+    if (r.status === 0) return 'ارتباط با سرور برقرار نشد.';
+    if (r.status === 404) return 'این ردیف پیدا نشد؛ شاید قبلاً حذف شده باشد.';
+    if (r.status === 409) return JSON.stringify(r.data || '').indexOf('at most') >= 0 ? 'حداکثر ' + J.fa(MAX_ROWS) + ' ردیف را می‌توان ذخیره کرد.' : 'یکی از کارگران وجود ندارد؛ صفحه را دوباره باز کنید.';
+    if (r.status === 422) return 'اطلاعات واردشده معتبر نیست.';
+    return 'خطای غیرمنتظره‌ای رخ داد.';
+  }
 
   function create() {
     var id = ++created, seq = 0;
     var workers = [], byId = {};     // from the server, in name order
-    var rows = [], depRows = [], advInputs = {};   // advInputs: worker id -> {personal, room} boxes (kept while the list refreshes)
+    var rows = [], depRows = [], advInputs = {}, rowsLoaded = false;   // advInputs: worker id -> {personal, room} boxes (kept while the list refreshes)
     var msgRows = el('p', { class: 'msg', role: 'alert' });
     var msgDep = el('p', { class: 'msg', role: 'alert' });
     var frame = el('iframe', { name: 'tahkim_download_' + id, title: 'دانلود', hidden: '' });   // the download lands here, so the page stays
@@ -61,7 +83,7 @@
       pick.addEventListener('change', function () {
         if (!pick.value) return;
         r.ids.push(+pick.value);
-        renderNames(r); recalc();
+        renderNames(r); touch(r); recalc();
         r.names.lastChild.focus();
       });
       r.names.replaceChildren();
@@ -69,7 +91,7 @@
         r.names.append(el('span', { class: 'chip' }, byId[wid].full_name,
           el('button', { type: 'button', text: '×', 'aria-label': 'حذف ' + byId[wid].full_name, onclick: function () {
             r.ids.splice(r.ids.indexOf(wid), 1);
-            renderNames(r); recalc();
+            renderNames(r); touch(r); recalc();
             r.names.lastChild.focus();
           } })));
       });
@@ -77,22 +99,51 @@
     }
 
     function newRow() {
-      var r = { ids: [], num: el('td'), names: el('td', { class: 'names' }), count: input('tahkim_count', 'numeric', 'تعداد نفرات'),
+      var r = { id: null, dirty: false, busy: false, problem: '', save: null, ids: [], num: el('td'), names: el('td', { class: 'names' }), count: input('tahkim_count', 'numeric', 'تعداد نفرات'),
         op: el('select', { name: 'tahkim_operation', 'aria-label': 'عملیات' }), metrage: input('tahkim_metrage', 'decimal', 'متراژ'),
-        price: input('tahkim_price', 'numeric', 'قیمت هر متر'), total: el('td', { class: 'num' }), share: el('td', { class: 'num' }) };
+        price: input('tahkim_price', 'numeric', 'قیمت هر متر'), saveBtn: el('button', { type: 'button', class: 'secondary', onclick: function () { saveRow(r); } }), total: el('td', { class: 'num' }), share: el('td', { class: 'num' }) };
       r.op.append(el('option', { value: '', text: '—' }));
       OPERATIONS.forEach(function (o) { r.op.append(el('option', { value: o[0], text: o[1] })); });
       r.tr = el('tr', {}, r.num, r.names, el('td', {}, r.count), el('td', {}, r.op), el('td', {}, r.metrage), el('td', {}, r.price),
         r.total, r.share,
-        el('td', { class: 'row-actions' }, el('button', { type: 'button', class: 'danger', text: 'حذف', onclick: function () { removeRow(r); } })));
+        el('td', { class: 'row-actions' }, r.saveBtn, el('button', { type: 'button', class: 'danger', text: 'حذف', onclick: function () { removeRow(r); } })));
+      r.tr.addEventListener('input', function () { touch(r); });
+      r.tr.addEventListener('change', function () { touch(r); });
       renderNames(r);
+      mark(r);
       return r;
     }
+    /* A row is either a draft (id null), saved, or saved with changes not saved yet; the button says which. */
+    function mark(r) {
+      r.saveBtn.textContent = !r.id ? 'ذخیره' : r.dirty ? 'ذخیره تغییرات' : 'ذخیره‌شده';
+      r.saveBtn.disabled = r.busy || (!!r.id && !r.dirty);
+    }
+    function touch(r) { r.dirty = true; mark(r); }
+    function isBlank(r) { return !r.ids.length && !r.count.value.trim() && !r.op.value && !r.metrage.value.trim() && !r.price.value.trim(); }
+
+    async function saveRow(r) {
+      var res;
+      recalc();                                   // fills r.problem / r.save
+      if (r.problem) return say(msgRows, r.problem);
+      r.busy = true; r.dirty = false; mark(r);    // (an edit made while saving marks the row changed again)
+      res = await api(r.id ? 'PUT' : 'POST', r.id ? '/tahkim-rows/' + r.id : '/tahkim-rows', r.save);
+      r.busy = false;
+      if (res.ok) { r.id = res.data.row_id; say(msgRows, 'ردیف ذخیره شد.', true); }
+      else { r.dirty = true; if (res.status === 404) r.id = null; say(msgRows, errorText(res)); }   // 404: it was deleted elsewhere; saving again makes a new one
+      mark(r);
+    }
     function addRow() { var r = newRow(); rows.push(r); rowsBody.append(r.tr); recalc(); return r; }
-    function removeRow(r) {
+    async function removeRow(r) {
+      var res, saved = !!r.id;
+      if (saved) {
+        if (!root.confirm('آیا از حذف این ردیف مطمئن هستید؟')) return;
+        res = await api('DELETE', '/tahkim-rows/' + r.id);
+        if (!res.ok && res.status !== 404) return say(msgRows, errorText(res));   // 404: already gone, which is what was wanted
+      }
       rows.splice(rows.indexOf(r), 1);
       r.tr.remove();
       if (!rows.length) addRow(); else recalc();
+      if (saved) say(msgRows, 'ردیف حذف شد.', true);
     }
 
     /* ---- the deposit table: one row for every worker, built once per worker list; recalc only fills the cells ---- */
@@ -120,6 +171,7 @@
         var c = amount(v[0], true), q = quantity(v[2]), p = amount(v[3], true), total, share, text = '', mismatch = false;
         r.num.textContent = J.fa(n);
         r.total.textContent = r.share.textContent = '—';
+        r.problem = ''; r.save = null;
         if (!r.ids.length && !v.some(Boolean)) text = 'این ردیف خالی است؛ آن را کامل یا حذف کنید.';
         else if (!r.ids.length) text = 'حداقل یک کارگر انتخاب کنید.';
         else if (c === null || c < 1n) text = 'تعداد نفرات باید یک عدد صحیح مثبت باشد.';
@@ -133,7 +185,8 @@
           total = (q.thousandths * p + 500n) / 1000n;   // متراژ × قیمت هر متر, whole rials, halves round up
           if (q.thousandths > QTY_MAX * 1000n || p > MONEY_MAX || total > MONEY_MAX) text = 'متراژ یا قیمت بیش از حد مجاز است.';
         }
-        if (text) { problems.push({ text: 'ردیف ' + J.fa(n) + ': ' + text, mismatch: mismatch }); return; }
+        if (text) { r.problem = 'ردیف ' + J.fa(n) + ': ' + text; problems.push({ text: r.problem, mismatch: mismatch }); return; }
+        r.save = { worker_ids: r.ids.slice(), count: Number(c), operation: v[1], metrage: q.text, unit_price: Number(p) };
         share = (2n * total + c) / (2n * c);            // قیمت کل ÷ تعداد نفرات, whole rials, halves round up
         r.total.textContent = money(total);
         r.share.textContent = money(share);
@@ -189,13 +242,34 @@
       return el('button', { type: 'button', text: 'دانلود Excel', onclick: function () { download(table); } });
     }
 
-    /* Reads the workers again (the list may have changed in the «کارگران» tab) and keeps what was typed. */
+    /* Puts the saved rows (oldest first) before any rows typed meanwhile; empty drafts give way to them. */
+    function showSaved(saved) {
+      var fresh = saved.map(function (x) {
+        var r = newRow();
+        r.id = x.row_id;
+        r.ids = x.worker_ids.filter(function (wid) { return byId[wid]; });
+        r.count.value = String(r.ids.length); r.op.value = x.operation; r.metrage.value = x.metrage; r.price.value = String(x.unit_price);
+        renderNames(r); mark(r);
+        return r;
+      });
+      rows = fresh.concat(rows.filter(function (r) { return r.id || !isBlank(r); }));
+      rowsBody.replaceChildren.apply(rowsBody, rows.map(function (r) { return r.tr; }));
+      if (!rows.length) addRow();
+    }
+
+    /* Reads the workers again (the list may have changed in the «کارگران» tab) and keeps what was typed.
+       The saved rows are read once, the first time it works: from then on this page is the only one changing them. */
     async function load() {
-      var mine = ++seq, res, list;
+      var mine = ++seq, res, list, saved = null;
       try {
         res = await fetch('/api/shahran/workers');
         if (!res.ok) throw new Error(res.status);
         list = await res.json();
+        if (!rowsLoaded) {
+          res = await fetch('/api/shahran/tahkim-rows');
+          if (!res.ok) throw new Error(res.status);
+          saved = await res.json();
+        }
       } catch (e) {
         if (mine === seq) say(msgRows, 'ارتباط با سرور برقرار نشد.');
         return;
@@ -203,6 +277,7 @@
       if (mine !== seq) return;
       workers = list; byId = {};
       workers.forEach(function (w) { byId[w.worker_id] = w; });
+      if (saved) { rowsLoaded = true; showSaved(saved); }
       rows.forEach(function (r) {
         r.ids = r.ids.filter(function (wid) { return byId[wid]; });   // a worker deleted meanwhile leaves the row
         renderNames(r);
